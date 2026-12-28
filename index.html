@@ -147,6 +147,9 @@ footer{padding:28px 0;font-size:14px;color:var(--soft);border-top:1px solid var(
 // Shown only when data.json has interview.server set to the Worker's https address.
 function setupInterview(server,greeting){
   server=server.replace(/\/$/,'');
+  // Private counter: one visit per page load and one per Interview me click. Only counts are kept; only Sathish can read them.
+  const hit=e=>{try{fetch(server+'/hit',{method:'POST',body:e,keepalive:true,mode:'cors',credentials:'omit'}).catch(()=>{})}catch(_){}};
+  hit('visit');
   const get=id=>document.getElementById(id),dlg=get('ivDlg'),log=get('ivLog'),msg=t=>{get('ivMsg').textContent=t||''};
   const Rec=window.SpeechRecognition||window.webkitSpeechRecognition,synth=window.speechSynthesis;
   const hist=[];let rec=null,busy=false,started=false;
@@ -197,7 +200,7 @@ function setupInterview(server,greeting){
   };
   document.querySelectorAll('[data-iv]').forEach(b=>b.addEventListener('click',()=>{
     const m=get('mic');if(m&&m.getAttribute('aria-pressed')==='true')m.click(); // free the mic from the code word listener
-    msg('');dlg.showModal();
+    hit('open');msg('');dlg.showModal();
     if(!started){started=true;add('ai',greeting);playAudio(server+'/greeting.mp3',greeting)}
   }));
   dlg.addEventListener('close',()=>{stopRec();stopAudio();if(synth)synth.cancel()});

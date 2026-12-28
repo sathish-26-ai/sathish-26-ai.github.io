@@ -5,7 +5,8 @@
 import { DurableObject } from "cloudflare:workers";
 import { SYSTEM_PROMPT, GREETING } from "./prompt.js";
 import { settings, allowedOrigins, cleanMessages, answerText, admit, limitMessage, hashVisitor,
-  ttsSettings, ttsAllow, toBase64, sha256hex } from "./core.js";
+  ttsSettings, ttsAllow, toBase64, sha256hex, countHit, readStats, sameSecret, num } from "./core.js";
+import { STATS_PAGE } from "./stats-page.js";
 
 // Gemma 4 can spend its whole answer on reasoning and return nothing, so Llama 3.3 70B is the default.
 const MODEL = "@cf/meta/llama-3.3-70b-instruct-fp8-fast";
@@ -20,6 +21,18 @@ export class Guard extends DurableObject {
   async ttsAllow(args) { return ttsAllow(this.ctx.storage, { ...args, now: Date.now() }); }
   async getGreeting(key) { return this.ctx.storage.get("greet:" + key); }
   async putGreeting(key, b64) { await this.ctx.storage.put("greet:" + key, b64); }
+  // The "stats" instance keeps the private visit counter.
+  async countHit(args) { return countHit(this.ctx.storage, { ...args, now: Date.now() }); }
+  async readStats(days) { return readStats(this.ctx.storage, Date.now(), days); }
+}
+
+async function count(env, event, ip) {
+  try {
+    const visitor = await hashVisitor(ip, new Date().toISOString().slice(0, 10), env.VISITOR_SALT || "");
+    await env.GUARD.get(env.GUARD.idFromName("stats")).countHit({ event, visitor, perVisitorDay: num(env.COUNT_PER_VISITOR_DAY, 40) });
+  } catch (err) {
+    console.log("count failed", String(err));
+  }
 }
 
 // Natural voice: Deepgram Aura on Workers AI. Returns base64 MP3, or null (the page then uses the browser voice).
@@ -77,7 +90,7 @@ async function ask(env, messages, s) {
 }
 
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     const url = new URL(request.url);
     const origin = request.headers.get("Origin") || "";
     const okOrigin = allowedOrigins(env).includes(origin);
@@ -96,6 +109,28 @@ export default {
       if (!b64) return new Response("No audio", { status: 404, headers });
       const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
       return new Response(bytes, { headers: { ...headers, "content-type": "audio/mpeg", "cache-control": "public, max-age=86400" } });
+    }
+    // Private counter. The page reports a visit and each Interview me click; only counts are kept.
+    if (url.pathname === "/hit") {
+      if (request.method !== "POST") return new Response("Use POST", { status: 405, headers });
+      if (!okOrigin) return new Response(null, { status: 403 });
+      const event = (await request.text()).slice(0, 20).trim();
+      if (event !== "visit" && event !== "open") return new Response(null, { status: 400, headers });
+      await count(env, event, request.headers.get("CF-Connecting-IP") || "unknown");
+      return new Response(null, { status: 204, headers });
+    }
+    // Only Dante can read the counts: the page asks for ADMIN_KEY and sends it as a Bearer token.
+    if (url.pathname === "/stats") {
+      return new Response(STATS_PAGE, { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store",
+        "x-robots-tag": "noindex", "referrer-policy": "no-referrer" } });
+    }
+    if (url.pathname === "/stats.json") {
+      const auth = request.headers.get("Authorization") || "";
+      const key = auth.startsWith("Bearer ") ? auth.slice(7) : "";
+      if (!(await sameSecret(key, env.ADMIN_KEY))) return Response.json({ error: "Wrong key." }, { status: 401, headers: { "cache-control": "no-store" } });
+      const days = Math.min(Math.max(Number(url.searchParams.get("days")) || 14, 1), 60);
+      const stats = await env.GUARD.get(env.GUARD.idFromName("stats")).readStats(days);
+      return Response.json(stats, { headers: { "cache-control": "no-store" } });
     }
     if (url.pathname !== "/ask") return new Response("Not found", { status: 404 });
     if (request.method !== "POST") return new Response("Use POST", { status: 405, headers });
@@ -118,6 +153,7 @@ export default {
     try {
       const answer = await ask(env, clean.messages, s);
       if (!answer) throw new Error("empty answer");
+      if (ctx) ctx.waitUntil(count(env, "ask", ip)); else await count(env, "ask", ip);
       const audio = body.voice === true ? await spokenAnswer(env, answer, visitor) : null;
       return Response.json(audio ? { answer, audio } : { answer }, { headers });
     } catch (err) {
