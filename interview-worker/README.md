@@ -49,6 +49,20 @@ settings. Upload both as script **interview-me**:
 
 After changing `src/`, run `npm run bundle` to rebuild the file.
 
+## Private visit counter
+
+The site reports one **visit** per page load and one **open** each time someone clicks Interview me
+(`POST /hit`). The Worker also counts each **question** it answers. Only counts are kept: a visitor is a
+daily-changing hash (as for the limits), yesterday's hashes are deleted, and one visitor can add at most
+40 counts a day. Nothing shows on the public site.
+
+To read the counts, open `https://interview-me.sathish-26-ai.workers.dev/stats` and enter your
+`ADMIN_KEY` (the browser remembers it until you tap Forget key). The JSON is at `/stats.json` with
+`Authorization: Bearer <ADMIN_KEY>`. Days are in UTC.
+
+To rebuild the one-file Worker without installing anything: `node scripts/bundle-lite.mjs`.
+`node --test test/core.test.js test/counter.test.js` checks the counter and the bundle in plain Node.
+
 ## Test locally
 
 `npm test` runs unit tests and a `wrangler dev` test with a stand-in model (Workers AI only runs

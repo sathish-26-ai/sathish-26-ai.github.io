@@ -134,3 +134,57 @@ export async function sha256hex(text) {
   const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
   return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
+
+// ---- Private visit counter. No IPs, names or other personal data: a visitor is only a daily-changing
+// hash (as for the limits above), and yesterday's hashes are deleted, so only counts are kept. ----
+export const COUNT_EVENTS = ["visit", "open", "ask"];
+
+// Adds one to an event's count for today and, the first time today for this visitor hash, to its
+// unique-visitor count. A visitor can add at most perVisitorDay counts a day, so a script can't inflate them.
+export async function countHit(store, { event, visitor, now, perVisitorDay = 40 }) {
+  if (!COUNT_EVENTS.includes(event)) return false;
+  const day = new Date(now).toISOString().slice(0, 10);
+  if ((await store.get("day")) !== day) {
+    const old = await store.list({ prefix: "seen:" }); // drop the old day's visitor hashes
+    const keys = [...old.keys()];
+    for (let i = 0; i < keys.length; i += 128) await store.delete(keys.slice(i, i + 128));
+    await store.put("day", day);
+    if (!(await store.get("since"))) await store.put("since", day);
+  }
+  const pvKey = "seen:" + visitor;
+  const seen = (await store.get(pvKey)) || { n: 0, e: [] };
+  if (seen.n >= perVisitorDay) return false;
+  seen.n += 1;
+  const bump = async (k) => store.put(k, ((await store.get(k)) || 0) + 1);
+  await bump(`n:${day}:${event}`);
+  await bump(`all:${event}`);
+  if (!seen.e.includes(event)) {
+    seen.e.push(event);
+    await bump(`u:${day}:${event}`);
+    await bump(`allu:${event}`);
+  }
+  await store.put(pvKey, seen);
+  return true;
+}
+
+// Counts for the last `days` days (newest first) and since the counter started.
+export async function readStats(store, now, days = 14) {
+  const out = { since: (await store.get("since")) || null, total: {}, days: [] };
+  for (const e of COUNT_EVENTS) out.total[e] = { count: (await store.get("all:" + e)) || 0, people: (await store.get("allu:" + e)) || 0 };
+  for (let i = 0; i < days; i++) {
+    const day = new Date(now - i * 86400000).toISOString().slice(0, 10);
+    const row = { day };
+    for (const e of COUNT_EVENTS) row[e] = { count: (await store.get(`n:${day}:${e}`)) || 0, people: (await store.get(`u:${day}:${e}`)) || 0 };
+    out.days.push(row);
+  }
+  return out;
+}
+
+// Compares two strings without leaking how much of them matched.
+export async function sameSecret(a, b) {
+  if (!a || !b) return false;
+  const [x, y] = await Promise.all([sha256hex("k|" + a), sha256hex("k|" + b)]);
+  let d = 0;
+  for (let i = 0; i < x.length; i++) d |= x.charCodeAt(i) ^ y.charCodeAt(i);
+  return d === 0;
+}
